@@ -1,9 +1,124 @@
+import json
 import re
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 
-# Money validation and display
+ASSETS = Path(__file__).resolve().parent / "assets"
+
+IVORY = "#F9F2E3"
+WHITE = "#FFFFFF"
+EVERGREEN = "#214E3B"
+CHARCOAL = "#24332B"
+MUTED = "#52635A"
+SAGE = "#E2EEE5"
+BORDER = "#DCE4DD"
+CRANBERRY = "#9F3047"
+PALE_CRANBERRY = "#F9E4E8"
+
+FONT = ("Segoe UI", 10)
+BOLD_FONT = ("Segoe UI", 10, "bold")
+
+
+# Planner form dialogs
+
+def show_form(window, title, fields, action_text, validate, on_delete=None):
+    dialog = tk.Toplevel(window)
+    dialog.withdraw()
+    dialog.title(title)
+    dialog.transient(window)
+    dialog.resizable(False, False)
+
+    header = ttk.Frame(dialog, style="Header.TFrame", padding=(18, 12))
+    header.pack(fill=tk.X)
+    ttk.Label(header, text=title, style="Header.TLabel").pack(anchor=tk.W)
+
+    body = ttk.Frame(dialog, style="Panel.TFrame", padding=18)
+    body.pack(fill=tk.BOTH, expand=True)
+
+    entries = []
+    for label, initial_value in fields:
+        tk.Label(body, text=label, bg=WHITE, fg=CHARCOAL, font=BOLD_FONT).pack(
+            anchor=tk.W
+        )
+
+        entry = ttk.Entry(body, width=36, font=FONT)
+        entry.insert(0, initial_value)
+        entry.pack(fill=tk.X, pady=(4, 10), ipady=4)
+        entries.append(entry)
+
+    error_text = tk.StringVar(master=dialog)
+    tk.Label(
+        body,
+        textvariable=error_text,
+        bg=WHITE,
+        fg=CRANBERRY,
+        font=FONT,
+        anchor=tk.W,
+        justify=tk.LEFT,
+        wraplength=320,
+    ).pack(fill=tk.X)
+
+    result = None
+
+    def submit(event=None):
+        nonlocal result
+        try:
+            result = validate([entry.get().strip() for entry in entries])
+        except ValueError as error:
+            error_text.set(str(error))
+        else:
+            dialog.destroy()
+
+        return "break"
+
+    actions = ttk.Frame(body, style="Panel.TFrame")
+    actions.pack(fill=tk.X, pady=(12, 0))
+
+    if on_delete is not None:
+        def delete_from_form():
+            if on_delete(dialog):
+                dialog.destroy()
+
+        ttk.Button(
+            actions,
+            text="Delete Gift",
+            style="Secondary.TButton",
+            command=delete_from_form,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+    ttk.Button(
+        actions, text=action_text, style="Primary.TButton", command=submit
+    ).pack(side=tk.RIGHT)
+    ttk.Button(
+        actions, text="Cancel", style="Secondary.TButton", command=dialog.destroy
+    ).pack(side=tk.RIGHT, padx=(0, 8))
+
+    dialog.bind("<Return>", submit)
+    dialog.bind("<Escape>", lambda event: dialog.destroy())
+
+    # Center the form over the main window.
+    dialog.update_idletasks()
+    width = dialog.winfo_reqwidth()
+    height = dialog.winfo_reqheight()
+    x = window.winfo_rootx() + (window.winfo_width() - width) // 2
+    y = window.winfo_rooty() + (window.winfo_height() - height) // 2
+    dialog.geometry(f"{width}x{height}+{max(x, 0)}+{max(y, 0)}")
+
+    dialog.deiconify()
+    dialog.wait_visibility()
+    dialog.grab_set()
+    entries[0].focus_set()
+    entries[0].selection_range(0, tk.END)
+    window.wait_window(dialog)
+
+    return result
+
+
+# Money and budget
 
 def parse_money(text):
     match = re.fullmatch(r"\$?([0-9]+)(?:\.([0-9]{1,2}))?", text.strip())
@@ -11,7 +126,10 @@ def parse_money(text):
         return None
 
     dollars, cents = match.groups()
-    return int(dollars) * 100 + int((cents or "").ljust(2, "0"))
+    try:
+        return int(dollars) * 100 + int((cents or "").ljust(2, "0"))
+    except ValueError:
+        return None
 
 
 def format_money(amount_cents):
@@ -20,42 +138,29 @@ def format_money(amount_cents):
     return f"{sign}${dollars:,}.{cents:02d}"
 
 
-# Budget controls and totals
+def set_budget(window, planner, refresh_budget):
+    def validate(values):
+        budget_cents = parse_money(values[0])
+        if budget_cents is None:
+            raise ValueError("Enter a budget like 50 or $50.00.")
+        return budget_cents
 
-def update_budget(planner, budget_text):
-    # Count gifts for every recipient, regardless of who is selected.
-    planned_cents = sum(
-        gift["price_cents"]
-        for person in planner["people"]
-        for gift in person["gifts"]
+    current_budget = format_money(planner["budget_cents"]).replace(",", "")
+    budget_cents = show_form(
+        window,
+        "Set Budget",
+        [("Budget amount", current_budget)],
+        "Save Budget",
+        validate,
     )
-    budget_cents = planner["budget_cents"]
-    remaining_cents = budget_cents - planned_cents
-
-    budget_text.set(
-        f"Budget {format_money(budget_cents)}  |  "
-        f"Planned {format_money(planned_cents)}  |  "
-        f"Remaining {format_money(remaining_cents)}"
-    )
-
-
-def set_budget(window, planner, budget_text):
-    amount = simpledialog.askstring("Set Budget", "Enter a budget:", parent=window)
-    if amount is None:
-        return
-
-    budget_cents = parse_money(amount)
     if budget_cents is None:
-        messagebox.showerror(
-            "Invalid Budget", "Enter a budget like 50 or $50.00.", parent=window
-        )
         return
 
     planner["budget_cents"] = budget_cents
-    update_budget(planner, budget_text)
+    refresh_budget()
 
 
-# People
+# People and gifts
 
 def add_person(window, planner, people_list):
     name = simpledialog.askstring("Add Person", "Enter a name:", parent=window)
@@ -71,111 +176,700 @@ def add_person(window, planner, people_list):
     people_list.insert(tk.END, name)
 
 
-# Gifts
-
-def refresh_gifts(planner, people_list, gifts_list):
-    gifts_list.delete(0, tk.END)
+def refresh_gifts(planner, people_list, gifts_table):
+    rows = gifts_table.get_children()
+    if rows:
+        gifts_table.delete(*rows)
 
     selected = people_list.curselection()
     if not selected:
         return
 
     person = planner["people"][selected[0]]
-    for gift in person["gifts"]:
+    for index, gift in enumerate(person["gifts"]):
         price = format_money(gift["price_cents"])
-        gifts_list.insert(tk.END, f"{gift['name']} ({price})")
+        status = "Purchased" if gift["purchased"] else "Not purchased"
+
+        gifts_table.insert(
+            "",
+            tk.END,
+            iid=str(index),
+            values=(gift["name"], price, status),
+            tags=("purchased",) if gift["purchased"] else (),
+        )
 
 
-def add_gift(window, planner, people_list, gifts_list, budget_text):
+def validate_gift_fields(values):
+    name, price = values
+    if not name:
+        raise ValueError("Please enter a gift name.")
+
+    price_cents = parse_money(price)
+    if price_cents is None:
+        raise ValueError("Enter a price like 15 or $19.99.")
+
+    return name, price_cents
+
+
+def add_gift(window, planner, people_list, gifts_table, refresh_budget):
     selected = people_list.curselection()
     if not selected:
         messagebox.showinfo("Select a Person", "Choose a person first.", parent=window)
         return
 
-    name = simpledialog.askstring("Add Gift", "Enter a gift name:", parent=window)
-    if name is None:
+    gift_details = show_form(
+        window,
+        "Add Gift",
+        [("Gift name", ""), ("Price", "")],
+        "Add Gift",
+        validate_gift_fields,
+    )
+    if gift_details is None:
         return
 
-    name = name.strip()
-    if not name:
-        messagebox.showerror(
-            "Name Required", "Please enter a gift name.", parent=window
-        )
-        return
-
-    price = simpledialog.askstring("Gift Price", "Enter a price:", parent=window)
-    if price is None:
-        return
-
-    price_cents = parse_money(price)
-    if price_cents is None:
-        messagebox.showerror(
-            "Invalid Price", "Enter a price like 15 or $19.99.", parent=window
-        )
-        return
-
+    name, price_cents = gift_details
     person = planner["people"][selected[0]]
     person["gifts"].append(
         {"name": name, "price_cents": price_cents, "purchased": False}
     )
-    refresh_gifts(planner, people_list, gifts_list)
-    update_budget(planner, budget_text)
+    refresh_gifts(planner, people_list, gifts_table)
+    refresh_budget()
+
+
+# Edit, delete, and update purchase status
+
+def get_selected_gift(window, planner, people_list, gifts_table):
+    selected_person = people_list.curselection()
+    selected_gift = gifts_table.selection()
+
+    if not selected_person or not selected_gift:
+        messagebox.showinfo("Select a Gift", "Choose a gift first.", parent=window)
+        return None
+
+    gifts = planner["people"][selected_person[0]]["gifts"]
+    return gifts, int(selected_gift[0])
+
+
+def refresh_selected_gift(planner, people_list, gifts_table, gift_index):
+    refresh_gifts(planner, people_list, gifts_table)
+
+    row_id = str(gift_index)
+    gifts_table.selection_set(row_id)
+    gifts_table.focus(row_id)
+    gifts_table.see(row_id)
+
+
+def toggle_purchased(window, planner, people_list, gifts_table):
+    selected = get_selected_gift(window, planner, people_list, gifts_table)
+    if selected is None:
+        return
+
+    gifts, gift_index = selected
+    gift = gifts[gift_index]
+    gift["purchased"] = not gift["purchased"]
+
+    refresh_selected_gift(planner, people_list, gifts_table, gift_index)
+
+
+def edit_gift(window, planner, people_list, gifts_table, refresh_budget):
+    selected = get_selected_gift(window, planner, people_list, gifts_table)
+    if selected is None:
+        return
+
+    gifts, gift_index = selected
+    gift = gifts[gift_index]
+
+    def delete_gift(dialog):
+        confirmed = messagebox.askyesno(
+            "Delete Gift",
+            f'Remove "{gift["name"]}" from this recipient’s gift list?',
+            parent=dialog,
+        )
+        if not confirmed:
+            return False
+
+        del gifts[gift_index]
+        refresh_gifts(planner, people_list, gifts_table)
+        refresh_budget()
+        return True
+
+    current_price = format_money(gift["price_cents"]).replace(",", "")
+    gift_details = show_form(
+        window,
+        "Edit Gift",
+        [("Gift name", gift["name"]), ("Price", current_price)],
+        "Save Changes",
+        validate_gift_fields,
+        on_delete=delete_gift,
+    )
+    if gift_details is None:
+        return
+
+    name, price_cents = gift_details
+    gift["name"] = name
+    gift["price_cents"] = price_cents
+
+    refresh_selected_gift(planner, people_list, gifts_table, gift_index)
+    refresh_budget()
+
+
+# Save and open planner files
+
+def save_list(window, planner):
+    filename = filedialog.asksaveasfilename(
+        parent=window,
+        title="Save Gift List",
+        defaultextension=".json",
+        filetypes=[("JSON files", "*.json")],
+        initialfile="gift-list.json",
+    )
+    if not filename:
+        return False
+
+    destination = Path(filename)
+
+    try:
+        # Write the entire list before replacing an existing save.
+        with TemporaryDirectory(dir=destination.parent) as temp_folder:
+            temp_file = Path(temp_folder) / destination.name
+            temp_file.write_text(json.dumps(planner, indent=2), encoding="utf-8")
+            temp_file.replace(destination)
+    except OSError as error:
+        messagebox.showerror("Save Failed", str(error), parent=window)
+        return False
+
+    messagebox.showinfo("List Saved", f"Saved to {destination}", parent=window)
+    return True
+
+
+def validate_saved_list(data):
+    if not isinstance(data, dict):
+        raise ValueError("The file must contain a gift planner.")
+
+    budget = data.get("budget_cents")
+    people = data.get("people")
+
+    if type(budget) is not int or budget < 0:
+        raise ValueError("The saved budget is invalid.")
+    if not isinstance(people, list):
+        raise ValueError("The saved people list is missing or invalid.")
+
+    for person in people:
+        if not isinstance(person, dict):
+            raise ValueError("The file contains an invalid person.")
+
+        name = person.get("name")
+        gifts = person.get("gifts")
+
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("A saved person is missing a name.")
+        if not isinstance(gifts, list):
+            raise ValueError(f"The gift list for {name} is invalid.")
+
+        for gift in gifts:
+            if not isinstance(gift, dict):
+                raise ValueError(f"The file contains an invalid gift for {name}.")
+
+            gift_name = gift.get("name")
+            price = gift.get("price_cents")
+
+            if not isinstance(gift_name, str) or not gift_name.strip():
+                raise ValueError(f"A saved gift for {name} is missing a name.")
+            if type(price) is not int or price < 0:
+                raise ValueError(f"The price for {gift_name} is invalid.")
+            if not isinstance(gift.get("purchased"), bool):
+                raise ValueError(f"The purchase status for {gift_name} is invalid.")
+
+
+def open_list(window, planner, people_list, gifts_table, refresh_budget):
+    filename = filedialog.askopenfilename(
+        parent=window,
+        title="Open Gift List",
+        filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+    )
+    if not filename:
+        return False
+
+    try:
+        data = json.loads(Path(filename).read_text(encoding="utf-8"))
+        validate_saved_list(data)
+    except (OSError, ValueError) as error:
+        messagebox.showerror("Open Failed", str(error), parent=window)
+        return False
+
+    # Replace the current planner only after the whole file passes validation.
+    planner["budget_cents"] = data["budget_cents"]
+    planner["people"] = data["people"]
+
+    people_list.delete(0, tk.END)
+    for person in planner["people"]:
+        people_list.insert(tk.END, person["name"])
+
+    if planner["people"]:
+        people_list.selection_set(0)
+
+    refresh_gifts(planner, people_list, gifts_table)
+    refresh_budget()
+    return True
+
+
+# Rounded button styles
+
+def configure_button_styles(window, style):
+    # Set colors and spacing even if Pillow is unavailable.
+    palettes = {
+        "Primary": (EVERGREEN, WHITE, "#2C624B", "#173D2E", EVERGREEN),
+        "Secondary": (WHITE, EVERGREEN, "#F1F6F2", SAGE, "#B8C9BD"),
+        "HeaderSave": (IVORY, EVERGREEN, WHITE, "#EADFCB", IVORY),
+        "HeaderOpen": (EVERGREEN, WHITE, "#2C624B", "#173D2E", "#94B5A0"),
+    }
+
+    for name, (fill, text, hover, pressed, outline) in palettes.items():
+        style_name = f"{name}.TButton"
+        style.configure(
+            style_name,
+            background=fill,
+            foreground=text,
+            font=BOLD_FONT,
+            padding=(12, 7),
+            anchor=tk.CENTER,
+        )
+        style.map(
+            style_name,
+            background=[("pressed", pressed), ("active", hover)],
+            foreground=[("disabled", "#66736B")],
+        )
+
+    try:
+        from PIL import Image, ImageDraw, ImageTk
+    except ImportError:
+        return
+
+    def make_background(fill, outline, focus=False):
+        # Draw at 3× resolution for smoother corners.
+        image = Image.new("RGBA", (72, 72))
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle(
+            (0, 0, 71, 71), radius=24, fill=fill, outline=outline, width=3
+        )
+        if focus:
+            draw.rounded_rectangle(
+                (6, 6, 65, 65), radius=18, outline="#A96C0C", width=5
+            )
+
+        image = image.resize((24, 24), Image.Resampling.LANCZOS)
+        return ImageTk.PhotoImage(image, master=window)
+
+    button_images = []
+
+    for name, (fill, _text, hover, pressed, outline) in palettes.items():
+        normal_image = make_background(fill, outline)
+        hover_image = make_background(hover, outline)
+        pressed_image = make_background(pressed, outline)
+        focus_image = make_background(fill, outline, focus=True)
+        disabled_image = make_background("#E8ECE8", BORDER)
+
+        button_images.extend(
+            [normal_image, hover_image, pressed_image, focus_image, disabled_image]
+        )
+
+        # Stretch the center of the image and preserve the rounded edges.
+        element = f"{name}.RoundedBackground"
+        style.element_create(
+            element,
+            "image",
+            normal_image,
+            ("disabled", disabled_image),
+            ("pressed", pressed_image),
+            ("focus", focus_image),
+            ("active", hover_image),
+            border=9,
+            sticky="nsew",
+        )
+        style.layout(
+            f"{name}.TButton",
+            [
+                (
+                    element,
+                    {
+                        "sticky": "nsew",
+                        "children": [
+                            (
+                                "Button.padding",
+                                {
+                                    "sticky": "nsew",
+                                    "children": [
+                                        ("Button.label", {"sticky": "nsew"})
+                                    ],
+                                },
+                            )
+                        ],
+                    },
+                )
+            ],
+        )
+
+    # Tk needs these image objects for as long as the buttons are visible.
+    window.button_images = button_images
+
+
+# Budget cards and header logo
+
+def make_budget_card(parent, title, column):
+    card = tk.Frame(
+        parent, bg=WHITE, highlightthickness=1, highlightbackground=BORDER
+    )
+    card.grid(row=0, column=column, sticky="nsew", padx=(0, 10))
+
+    caption = tk.Label(card, text=title, bg=WHITE, fg=MUTED, font=BOLD_FONT)
+    caption.pack(anchor=tk.W, padx=14, pady=(10, 0))
+
+    amount = tk.Label(
+        card, bg=WHITE, fg=CHARCOAL, font=("Segoe UI", 20, "bold")
+    )
+    amount.pack(anchor=tk.W, padx=14, pady=(0, 10))
+
+    return card, caption, amount
+
+
+def add_header_logo(header, window):
+    try:
+        from PIL import Image, ImageTk
+
+        with Image.open(ASSETS / "HGP_LOGO.jpeg") as source:
+            width, height = source.size
+            margin_x = width // 5
+            margin_y = height // 5
+            logo = source.crop(
+                (margin_x, margin_y, width - margin_x, height - margin_y)
+            )
+
+        logo.thumbnail((44, 44), Image.Resampling.LANCZOS)
+        logo_image = ImageTk.PhotoImage(logo, master=window)
+    except (ImportError, OSError):
+        return
+
+    logo_label = ttk.Label(header, image=logo_image, style="Header.TLabel")
+    logo_label.image = logo_image
+    logo_label.pack(side=tk.LEFT, padx=(0, 10))
+
+
+# Opening animation
+
+def show_splash(window):
+    try:
+        from PIL import Image, ImageSequence, ImageTk
+
+        frames = []
+        with Image.open(ASSETS / "HGP_LOGO_GIF.gif") as animation:
+            for frame in ImageSequence.Iterator(animation):
+                duration = frame.info.get("duration") or 100
+                image = ImageTk.PhotoImage(frame.convert("RGBA"), master=window)
+                frames.append((image, duration))
+    except (ImportError, OSError, ValueError):
+        window.deiconify()
+        return
+
+    splash = tk.Toplevel(window)
+    splash.overrideredirect(True)
+
+    first_frame, _ = frames[0]
+    width = first_frame.width()
+    height = first_frame.height()
+    x = max((splash.winfo_screenwidth() - width) // 2, 0)
+    y = max((splash.winfo_screenheight() - height) // 2, 0)
+    splash.geometry(f"{width}x{height}+{x}+{y}")
+
+    image_label = tk.Label(
+        splash, background=IVORY, borderwidth=0, highlightthickness=0
+    )
+    image_label.pack(fill=tk.BOTH, expand=True)
+
+    next_frame_job = None
+
+    def finish_splash(event=None):
+        if next_frame_job is not None:
+            splash.after_cancel(next_frame_job)
+
+        splash.destroy()
+        window.deiconify()
+
+    def show_frame(index):
+        nonlocal next_frame_job
+        next_frame_job = None
+
+        if index == len(frames):
+            finish_splash()
+            return
+
+        image, duration = frames[index]
+        image_label.configure(image=image)
+        next_frame_job = splash.after(duration, show_frame, index + 1)
+
+    splash.bind("<Button-1>", finish_splash)
+    splash.bind("<Escape>", finish_splash)
+    splash.after_idle(splash.focus_force)
+    show_frame(0)
 
 
 # Main window and layout
 
 def main():
     window = tk.Tk()
+    window.withdraw()
     window.title("Holiday Gift Planner")
-    window.geometry("700x450")
+    window.geometry("920x560")
+    window.minsize(760, 450)
+    window.configure(background=IVORY)
+
     planner = {"budget_cents": 0, "people": []}
+    saved_planner = deepcopy(planner)
 
-    # Budget bar across the top
-    budget_bar = ttk.Frame(window, padding=(12, 8))
-    budget_bar.pack(side=tk.TOP, fill=tk.X)
+    style = ttk.Style(window)
+    style.theme_use("clam")
+    style.configure("TFrame", background=IVORY)
+    style.configure("Header.TFrame", background=EVERGREEN)
+    style.configure("Panel.TFrame", background=WHITE)
+    style.configure(
+        "Header.TLabel",
+        background=EVERGREEN,
+        foreground=WHITE,
+        font=("Segoe UI", 18, "bold"),
+    )
+    style.configure(
+        "PanelTitle.TLabel",
+        background=WHITE,
+        foreground=CHARCOAL,
+        font=("Segoe UI", 13, "bold"),
+    )
+    style.configure(
+        "Treeview",
+        background=WHITE,
+        fieldbackground=WHITE,
+        foreground=CHARCOAL,
+        font=FONT,
+        rowheight=32,
+        borderwidth=0,
+    )
+    style.configure(
+        "Treeview.Heading",
+        background="#F0F5F1",
+        foreground=EVERGREEN,
+        font=BOLD_FONT,
+        padding=(8, 6),
+    )
+    style.map(
+        "Treeview",
+        background=[("selected", EVERGREEN)],
+        foreground=[("selected", WHITE)],
+    )
+    configure_button_styles(window, style)
 
-    budget_text = tk.StringVar(master=window)
-    ttk.Label(budget_bar, textvariable=budget_text).pack(side=tk.LEFT)
+    # Header with logo, title, and file actions
+    header = ttk.Frame(window, style="Header.TFrame", padding=(18, 12))
+    header.pack(fill=tk.X)
+    add_header_logo(header, window)
+    ttk.Label(
+        header, text="Holiday Gift Planner", style="Header.TLabel"
+    ).pack(side=tk.LEFT)
+
+    # Budget cards across the top
+    budget_bar = ttk.Frame(window, padding=(18, 16, 18, 14))
+    budget_bar.pack(fill=tk.X)
+
+    for column in range(3):
+        budget_bar.columnconfigure(column, weight=1, uniform="budget")
+
+    _, _, budget_value = make_budget_card(budget_bar, "Budget", 0)
+    _, _, planned_value = make_budget_card(budget_bar, "Planned", 1)
+    balance_card, balance_title, balance_value = make_budget_card(
+        budget_bar, "Remaining", 2
+    )
+
+    def refresh_budget():
+        budget = planner["budget_cents"]
+        # Purchased gifts still count toward the planned total.
+        planned = sum(
+            gift["price_cents"]
+            for person in planner["people"]
+            for gift in person["gifts"]
+        )
+        remaining = budget - planned
+        over_budget = remaining < 0
+        balance_fill = PALE_CRANBERRY if over_budget else WHITE
+
+        budget_value.configure(text=format_money(budget))
+        planned_value.configure(text=format_money(planned))
+        balance_card.configure(
+            bg=balance_fill,
+            highlightbackground="#E8B8C2" if over_budget else BORDER,
+        )
+        balance_title.configure(
+            text="Over budget by" if over_budget else "Remaining",
+            bg=balance_fill,
+            fg=CRANBERRY if over_budget else MUTED,
+        )
+        balance_value.configure(
+            text=format_money(abs(remaining)),
+            bg=balance_fill,
+            fg=CRANBERRY if over_budget else CHARCOAL,
+        )
+
     ttk.Button(
         budget_bar,
         text="Set Budget",
-        command=lambda: set_budget(window, planner, budget_text),
-    ).pack(side=tk.RIGHT)
-    update_budget(planner, budget_text)
+        style="Secondary.TButton",
+        command=lambda: set_budget(window, planner, refresh_budget),
+    ).grid(row=0, column=3)
+    refresh_budget()
 
-    # People panel on the left
-    people_section = ttk.LabelFrame(window, text="People", padding=10)
-    people_section.pack(side=tk.LEFT, fill=tk.Y, padx=12, pady=12)
+    # Side-by-side People and Gifts panels
+    panels = ttk.Frame(window, padding=(18, 0, 18, 18))
+    panels.pack(fill=tk.BOTH, expand=True)
+    panels.columnconfigure(1, weight=1)
+    panels.rowconfigure(0, weight=1)
 
-    people_list = tk.Listbox(people_section, width=25, exportselection=False)
+    people_section = ttk.Frame(panels, style="Panel.TFrame", padding=12)
+    people_section.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+    ttk.Label(
+        people_section, text="People", style="PanelTitle.TLabel"
+    ).pack(anchor=tk.W, pady=(0, 10))
+
+    people_list = tk.Listbox(
+        people_section,
+        width=21,
+        exportselection=False,
+        font=FONT,
+        background=WHITE,
+        foreground=CHARCOAL,
+        selectbackground=SAGE,
+        selectforeground=EVERGREEN,
+        selectborderwidth=0,
+        borderwidth=0,
+        highlightthickness=1,
+        highlightbackground=BORDER,
+        highlightcolor=EVERGREEN,
+        activestyle="none",
+    )
     people_list.pack(fill=tk.BOTH, expand=True)
 
     ttk.Button(
         people_section,
-        text="Add Person",
+        text="+ Add Person",
+        style="Primary.TButton",
         command=lambda: add_person(window, planner, people_list),
-    ).pack(fill=tk.X, pady=(8, 0))
+    ).pack(fill=tk.X, pady=(10, 0))
 
-    # Gifts panel on the right
-    gifts_section = ttk.LabelFrame(window, text="Gifts", padding=10)
-    gifts_section.pack(fill=tk.BOTH, expand=True, padx=(0, 12), pady=12)
+    gifts_section = ttk.Frame(panels, style="Panel.TFrame", padding=12)
+    gifts_section.grid(row=0, column=1, sticky="nsew")
+    ttk.Label(
+        gifts_section, text="Gifts", style="PanelTitle.TLabel"
+    ).pack(anchor=tk.W, pady=(0, 10))
 
-    gifts_list = tk.Listbox(gifts_section, exportselection=False)
-    gifts_list.pack(fill=tk.BOTH, expand=True)
+    gift_actions = ttk.Frame(gifts_section, style="Panel.TFrame")
+    gift_actions.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+
+    table_frame = ttk.Frame(gifts_section, style="Panel.TFrame")
+    table_frame.pack(fill=tk.BOTH, expand=True)
+
+    gifts_table = ttk.Treeview(
+        table_frame,
+        columns=("gift", "price", "status"),
+        show="headings",
+        selectmode="browse",
+    )
+    gifts_table.heading("gift", text="Gift", anchor=tk.W)
+    gifts_table.heading("price", text="Price", anchor=tk.E)
+    gifts_table.heading("status", text="Status", anchor=tk.W)
+    gifts_table.column("gift", width=220, minwidth=100, anchor=tk.W)
+    gifts_table.column("price", width=95, anchor=tk.E, stretch=False)
+    gifts_table.column("status", width=130, anchor=tk.W, stretch=False)
+    gifts_table.tag_configure("purchased", background=SAGE)
+
+    scrollbar = ttk.Scrollbar(
+        table_frame, orient=tk.VERTICAL, command=gifts_table.yview
+    )
+    gifts_table.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+    gifts_table.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
     ttk.Button(
-        gifts_section,
-        text="Add Gift",
+        gift_actions,
+        text="+ Add Gift",
+        style="Primary.TButton",
         command=lambda: add_gift(
-            window, planner, people_list, gifts_list, budget_text
+            window, planner, people_list, gifts_table, refresh_budget
         ),
-    ).pack(fill=tk.X, pady=(8, 0))
+    ).pack(side=tk.LEFT)
 
-    # Refresh the gift list when the selected recipient changes.
+    ttk.Button(
+        gift_actions,
+        text="Edit Gift",
+        style="Secondary.TButton",
+        command=lambda: edit_gift(
+            window, planner, people_list, gifts_table, refresh_budget
+        ),
+    ).pack(side=tk.LEFT, padx=(8, 0))
+
+    ttk.Button(
+        gift_actions,
+        text="Toggle Purchased",
+        style="Secondary.TButton",
+        command=lambda: toggle_purchased(window, planner, people_list, gifts_table),
+    ).pack(side=tk.LEFT, padx=(8, 0))
+
+    # Unsaved changes and file actions
+    def save_current_list():
+        nonlocal saved_planner
+        if not save_list(window, planner):
+            return False
+
+        saved_planner = deepcopy(planner)
+        return True
+
+    def confirm_unsaved_changes():
+        if planner == saved_planner:
+            return True
+
+        choice = messagebox.askyesnocancel(
+            "Unsaved Changes",
+            "Save your changes before continuing?\n\n"
+            "Yes: Save the current list\n"
+            "No: Continue without saving\n"
+            "Cancel: Keep the current list open",
+            parent=window,
+        )
+        if choice is None:
+            return False
+        if choice:
+            return save_current_list()
+        return True
+
+    def open_current_list():
+        nonlocal saved_planner
+        if confirm_unsaved_changes() and open_list(
+            window, planner, people_list, gifts_table, refresh_budget
+        ):
+            saved_planner = deepcopy(planner)
+
+    def close_window():
+        if confirm_unsaved_changes():
+            window.destroy()
+
+    ttk.Button(
+        header, text="Save List", style="HeaderSave.TButton", command=save_current_list
+    ).pack(side=tk.RIGHT)
+    ttk.Button(
+        header, text="Open List", style="HeaderOpen.TButton", command=open_current_list
+    ).pack(side=tk.RIGHT, padx=(0, 8))
+
+    window.protocol("WM_DELETE_WINDOW", close_window)
     people_list.bind(
         "<<ListboxSelect>>",
-        lambda event: refresh_gifts(planner, people_list, gifts_list),
+        lambda event: refresh_gifts(planner, people_list, gifts_table),
     )
+
+    show_splash(window)
     window.mainloop()
 
 
