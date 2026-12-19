@@ -191,6 +191,29 @@ def add_person(window, planner, people_list):
     people_list.insert(tk.END, name)
 
 
+# Mark recipients who have at least one gift and have purchased every gift.
+def format_recipient_label(person):
+    gifts = person["gifts"]
+    if gifts and all(gift["purchased"] for gift in gifts):
+        return f"✓ {person['name']}"
+    return person["name"]
+
+
+# Update the selected recipient's label while preserving the People list position.
+def refresh_recipient_label(people_list, index, person):
+    label = format_recipient_label(person)
+    if people_list.get(index) == label:
+        return
+
+    # A Listbox row is replaced by deleting and reinserting it at the same index.
+    top_fraction = people_list.yview()[0]
+    people_list.delete(index)
+    people_list.insert(index, label)
+    people_list.selection_set(index)
+    people_list.activate(index)
+    people_list.yview_moveto(top_fraction)
+
+
 # Rebuild the Gifts table for the recipient selected in the People list.
 def refresh_gifts(planner, people_list, gifts_table):
     # Rebuild from the selected person's data so removed items disappear from the view.
@@ -202,7 +225,10 @@ def refresh_gifts(planner, people_list, gifts_table):
     if not selected:
         return
 
-    person = planner["people"][selected[0]]
+    person_index = selected[0]
+    person = planner["people"][person_index]
+    refresh_recipient_label(people_list, person_index, person)
+
     # Use each gift's list index as its row ID so duplicate names stay selectable.
     for index, gift in enumerate(person["gifts"]):
         price = format_money(gift["price_cents"])
@@ -438,7 +464,7 @@ def open_list(window, planner, people_list, gifts_table, refresh_budget):
     # Populate the People list in planner order so selection indexes match the data.
     people_list.delete(0, tk.END)
     for person in planner["people"]:
-        people_list.insert(tk.END, person["name"])
+        people_list.insert(tk.END, format_recipient_label(person))
 
     if planner["people"]:
         people_list.selection_set(0)
