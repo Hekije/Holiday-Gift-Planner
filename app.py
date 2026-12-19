@@ -7,6 +7,8 @@ from tempfile import TemporaryDirectory
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 
+# Resolve assets beside the script so launches from other folders work.
+# PyInstaller bundles the logo and animation at the same relative path.
 ASSETS = Path(__file__).resolve().parent / "assets"
 
 IVORY = "#F9F2E3"
@@ -25,6 +27,7 @@ BOLD_FONT = ("Segoe UI", 10, "bold")
 
 # Planner form dialogs
 
+# Open a modal planner form and return the validated values or None.
 def show_form(window, title, fields, action_text, validate, on_delete=None):
     dialog = tk.Toplevel(window)
     dialog.withdraw()
@@ -62,13 +65,16 @@ def show_form(window, title, fields, action_text, validate, on_delete=None):
         wraplength=320,
     ).pack(fill=tk.X)
 
+    # Cancel leaves the form result as None so the caller can skip the update.
     result = None
 
+    # Validate the current field values before closing the form.
     def submit(event=None):
         nonlocal result
         try:
             result = validate([entry.get().strip() for entry in entries])
         except ValueError as error:
+            # Keep the form open and preserve the entered values for correction.
             error_text.set(str(error))
         else:
             dialog.destroy()
@@ -79,6 +85,7 @@ def show_form(window, title, fields, action_text, validate, on_delete=None):
     actions.pack(fill=tk.X, pady=(12, 0))
 
     if on_delete is not None:
+        # Close the edit form after the delete callback confirms success.
         def delete_from_form():
             if on_delete(dialog):
                 dialog.destroy()
@@ -110,6 +117,7 @@ def show_form(window, title, fields, action_text, validate, on_delete=None):
 
     dialog.deiconify()
     dialog.wait_visibility()
+    # Keep input in the form until it closes to protect the current selection.
     dialog.grab_set()
     entries[0].focus_set()
     entries[0].selection_range(0, tk.END)
@@ -120,11 +128,13 @@ def show_form(window, title, fields, action_text, validate, on_delete=None):
 
 # Money and budget
 
+# Convert a valid dollar amount to integer cents or return None.
 def parse_money(text):
     match = re.fullmatch(r"\$?([0-9]+)(?:\.([0-9]{1,2}))?", text.strip())
     if not match:
         return None
 
+    # Store currency as whole cents for exact totals. A price of 12.5 has 50 cents.
     dollars, cents = match.groups()
     try:
         return int(dollars) * 100 + int((cents or "").ljust(2, "0"))
@@ -132,19 +142,23 @@ def parse_money(text):
         return None
 
 
+# Display a signed cent amount as dollars with two decimal places.
 def format_money(amount_cents):
     sign = "-" if amount_cents < 0 else ""
     dollars, cents = divmod(abs(amount_cents), 100)
     return f"{sign}${dollars:,}.{cents:02d}"
 
 
+# Prompt for a new budget and refresh the totals after applying it.
 def set_budget(window, planner, refresh_budget):
+    # Validate the budget field and return the amount in cents.
     def validate(values):
         budget_cents = parse_money(values[0])
         if budget_cents is None:
             raise ValueError("Enter a budget like 50 or $50.00.")
         return budget_cents
 
+    # Use a prefilled amount in the format accepted by the input parser.
     current_budget = format_money(planner["budget_cents"]).replace(",", "")
     budget_cents = show_form(
         window,
@@ -162,6 +176,7 @@ def set_budget(window, planner, refresh_budget):
 
 # People and gifts
 
+# Add a named recipient to the planner and the People list.
 def add_person(window, planner, people_list):
     name = simpledialog.askstring("Add Person", "Enter a name:", parent=window)
     if name is None:
@@ -176,7 +191,9 @@ def add_person(window, planner, people_list):
     people_list.insert(tk.END, name)
 
 
+# Rebuild the Gifts table for the recipient selected in the People list.
 def refresh_gifts(planner, people_list, gifts_table):
+    # Rebuild from the selected person's data so removed items disappear from the view.
     rows = gifts_table.get_children()
     if rows:
         gifts_table.delete(*rows)
@@ -186,6 +203,7 @@ def refresh_gifts(planner, people_list, gifts_table):
         return
 
     person = planner["people"][selected[0]]
+    # Use each gift's list index as its row ID so duplicate names stay selectable.
     for index, gift in enumerate(person["gifts"]):
         price = format_money(gift["price_cents"])
         status = "Purchased" if gift["purchased"] else "Not purchased"
@@ -199,6 +217,7 @@ def refresh_gifts(planner, people_list, gifts_table):
         )
 
 
+# Share name and price validation across the Add Gift and Edit Gift forms.
 def validate_gift_fields(values):
     name, price = values
     if not name:
@@ -211,6 +230,7 @@ def validate_gift_fields(values):
     return name, price_cents
 
 
+# Collect gift details and add the gift to the selected recipient.
 def add_gift(window, planner, people_list, gifts_table, refresh_budget):
     selected = people_list.curselection()
     if not selected:
@@ -238,6 +258,7 @@ def add_gift(window, planner, people_list, gifts_table, refresh_budget):
 
 # Edit, delete, and update purchase status
 
+# Return the selected recipient's gift list and the active gift index.
 def get_selected_gift(window, planner, people_list, gifts_table):
     selected_person = people_list.curselection()
     selected_gift = gifts_table.selection()
@@ -250,15 +271,18 @@ def get_selected_gift(window, planner, people_list, gifts_table):
     return gifts, int(selected_gift[0])
 
 
+# Redraw the Gifts table and return focus to the active row.
 def refresh_selected_gift(planner, people_list, gifts_table, gift_index):
     refresh_gifts(planner, people_list, gifts_table)
 
+    # Refreshing rebuilds the row IDs and clears the selection. Restore the active row.
     row_id = str(gift_index)
     gifts_table.selection_set(row_id)
     gifts_table.focus(row_id)
     gifts_table.see(row_id)
 
 
+# Switch the selected gift between purchased and not purchased.
 def toggle_purchased(window, planner, people_list, gifts_table):
     selected = get_selected_gift(window, planner, people_list, gifts_table)
     if selected is None:
@@ -266,11 +290,13 @@ def toggle_purchased(window, planner, people_list, gifts_table):
 
     gifts, gift_index = selected
     gift = gifts[gift_index]
+    # Only the status changes. The gift still contributes to planned spending.
     gift["purchased"] = not gift["purchased"]
 
     refresh_selected_gift(planner, people_list, gifts_table, gift_index)
 
 
+# Open the selected gift's edit form and apply any saved changes.
 def edit_gift(window, planner, people_list, gifts_table, refresh_budget):
     selected = get_selected_gift(window, planner, people_list, gifts_table)
     if selected is None:
@@ -279,6 +305,7 @@ def edit_gift(window, planner, people_list, gifts_table, refresh_budget):
     gifts, gift_index = selected
     gift = gifts[gift_index]
 
+    # Confirm deletion, remove the selected gift, and refresh the budget.
     def delete_gift(dialog):
         confirmed = messagebox.askyesno(
             "Delete Gift",
@@ -288,6 +315,7 @@ def edit_gift(window, planner, people_list, gifts_table, refresh_budget):
         if not confirmed:
             return False
 
+        # Deletion changes row indexes, so rebuild the table from the updated list.
         del gifts[gift_index]
         refresh_gifts(planner, people_list, gifts_table)
         refresh_budget()
@@ -306,6 +334,7 @@ def edit_gift(window, planner, people_list, gifts_table, refresh_budget):
         return
 
     name, price_cents = gift_details
+    # Apply the two editable fields to the existing gift record.
     gift["name"] = name
     gift["price_cents"] = price_cents
 
@@ -315,6 +344,7 @@ def edit_gift(window, planner, people_list, gifts_table, refresh_budget):
 
 # Save and open planner files
 
+# Save the planner as JSON and return True after a successful write.
 def save_list(window, planner):
     filename = filedialog.asksaveasfilename(
         parent=window,
@@ -330,6 +360,7 @@ def save_list(window, planner):
 
     try:
         # Write the entire list before replacing an existing save.
+        # Keep the temporary file on the destination filesystem for atomic replacement.
         with TemporaryDirectory(dir=destination.parent) as temp_folder:
             temp_file = Path(temp_folder) / destination.name
             temp_file.write_text(json.dumps(planner, indent=2), encoding="utf-8")
@@ -342,6 +373,7 @@ def save_list(window, planner):
     return True
 
 
+# Raise ValueError when the file lacks the planner's required data.
 def validate_saved_list(data):
     if not isinstance(data, dict):
         raise ValueError("The file must contain a gift planner.")
@@ -349,6 +381,7 @@ def validate_saved_list(data):
     budget = data.get("budget_cents")
     people = data.get("people")
 
+    # Require actual integers for cents. JSON booleans also pass isinstance(value, int).
     if type(budget) is not int or budget < 0:
         raise ValueError("The saved budget is invalid.")
     if not isinstance(people, list):
@@ -381,6 +414,7 @@ def validate_saved_list(data):
                 raise ValueError(f"The purchase status for {gift_name} is invalid.")
 
 
+# Load a valid saved list into the planner and refresh the interface.
 def open_list(window, planner, people_list, gifts_table, refresh_budget):
     filename = filedialog.askopenfilename(
         parent=window,
@@ -401,6 +435,7 @@ def open_list(window, planner, people_list, gifts_table, refresh_budget):
     planner["budget_cents"] = data["budget_cents"]
     planner["people"] = data["people"]
 
+    # Populate the People list in planner order so selection indexes match the data.
     people_list.delete(0, tk.END)
     for person in planner["people"]:
         people_list.insert(tk.END, person["name"])
@@ -415,6 +450,7 @@ def open_list(window, planner, people_list, gifts_table, refresh_budget):
 
 # Rounded button styles
 
+# Register the planner's button colors and optional rounded images.
 def configure_button_styles(window, style):
     # Set colors and spacing even if Pillow is unavailable.
     palettes = {
@@ -445,6 +481,7 @@ def configure_button_styles(window, style):
     except ImportError:
         return
 
+    # Draw a rounded button background for a single state.
     def make_background(fill, outline, focus=False):
         # Draw at 3× resolution for smoother corners.
         image = Image.new("RGBA", (72, 72))
@@ -474,6 +511,7 @@ def configure_button_styles(window, style):
         )
 
         # Stretch the center of the image and preserve the rounded edges.
+        # The image element uses the first matching state to draw the button.
         element = f"{name}.RoundedBackground"
         style.element_create(
             element,
@@ -515,6 +553,7 @@ def configure_button_styles(window, style):
 
 # Budget cards and header logo
 
+# Create a budget card and return its frame, caption, and amount label.
 def make_budget_card(parent, title, column):
     card = tk.Frame(
         parent, bg=WHITE, highlightthickness=1, highlightbackground=BORDER
@@ -532,6 +571,7 @@ def make_budget_card(parent, title, column):
     return card, caption, amount
 
 
+# Crop the project logo and display it beside the window title when available.
 def add_header_logo(header, window):
     try:
         from PIL import Image, ImageTk
@@ -550,22 +590,26 @@ def add_header_logo(header, window):
         return
 
     logo_label = ttk.Label(header, image=logo_image, style="Header.TLabel")
+    # Retain the Python image reference for the lifetime of the label.
     logo_label.image = logo_image
     logo_label.pack(side=tk.LEFT, padx=(0, 10))
 
 
 # Opening animation
 
+# Play the startup animation once, then reveal the planner window.
 def show_splash(window):
     try:
         from PIL import Image, ImageSequence, ImageTk
 
         frames = []
         with Image.open(ASSETS / "HGP_LOGO_GIF.gif") as animation:
+            # Load each frame with its own delay and keep the images for playback.
             for frame in ImageSequence.Iterator(animation):
                 duration = frame.info.get("duration") or 100
                 image = ImageTk.PhotoImage(frame.convert("RGBA"), master=window)
                 frames.append((image, duration))
+    # An unavailable or invalid animation should still let the planner launch.
     except (ImportError, OSError, ValueError):
         window.deiconify()
         return
@@ -587,13 +631,16 @@ def show_splash(window):
 
     next_frame_job = None
 
+    # Stop playback, close the splash, and reveal the main window.
     def finish_splash(event=None):
+        # Cancel the pending frame when a click or Escape skips the splash.
         if next_frame_job is not None:
             splash.after_cancel(next_frame_job)
 
         splash.destroy()
         window.deiconify()
 
+    # Display the next frame and schedule playback using its recorded duration.
     def show_frame(index):
         nonlocal next_frame_job
         next_frame_job = None
@@ -604,6 +651,7 @@ def show_splash(window):
 
         image, duration = frames[index]
         image_label.configure(image=image)
+        # Schedule playback in Tk's event loop so the splash stays responsive.
         next_frame_job = splash.after(duration, show_frame, index + 1)
 
     splash.bind("<Button-1>", finish_splash)
@@ -614,6 +662,7 @@ def show_splash(window):
 
 # Main window and layout
 
+# Create the window, connect the planner actions, and start the Tk event loop.
 def main():
     window = tk.Tk()
     window.withdraw()
@@ -622,6 +671,8 @@ def main():
     window.minsize(760, 450)
     window.configure(background=IVORY)
 
+    # The planner dictionary holds the budget and a list of people and their gifts.
+    # A separate deep copy detects changes inside nested gift lists.
     planner = {"budget_cents": 0, "people": []}
     saved_planner = deepcopy(planner)
 
@@ -686,6 +737,7 @@ def main():
         budget_bar, "Remaining", 2
     )
 
+    # Recalculate spending from all gifts and update the three budget cards.
     def refresh_budget():
         budget = planner["budget_cents"]
         # Purchased gifts still count toward the planned total.
@@ -738,6 +790,7 @@ def main():
     people_list = tk.Listbox(
         people_section,
         width=21,
+        # Keep the recipient selected when focus moves to the gifts table.
         exportselection=False,
         font=FONT,
         background=WHITE,
@@ -819,6 +872,7 @@ def main():
     ).pack(side=tk.LEFT, padx=(8, 0))
 
     # Unsaved changes and file actions
+    # Save the list and update the snapshot used to detect unsaved changes.
     def save_current_list():
         nonlocal saved_planner
         if not save_list(window, planner):
@@ -827,7 +881,9 @@ def main():
         saved_planner = deepcopy(planner)
         return True
 
+    # Return whether the current list can be closed or replaced.
     def confirm_unsaved_changes():
+        # A saved or freshly opened list can be replaced or closed without a prompt.
         if planner == saved_planner:
             return True
 
@@ -845,13 +901,16 @@ def main():
             return save_current_list()
         return True
 
+    # Resolve unsaved changes before loading a different list.
     def open_current_list():
         nonlocal saved_planner
+        # Reset the saved snapshot after a successful open. A canceled open keeps it.
         if confirm_unsaved_changes() and open_list(
             window, planner, people_list, gifts_table, refresh_budget
         ):
             saved_planner = deepcopy(planner)
 
+    # Close the main window after the unsaved-changes check succeeds.
     def close_window():
         if confirm_unsaved_changes():
             window.destroy()
@@ -863,6 +922,7 @@ def main():
         header, text="Open List", style="HeaderOpen.TButton", command=open_current_list
     ).pack(side=tk.RIGHT, padx=(0, 8))
 
+    # Route the window close button through the same unsaved-changes check as Open.
     window.protocol("WM_DELETE_WINDOW", close_window)
     people_list.bind(
         "<<ListboxSelect>>",
