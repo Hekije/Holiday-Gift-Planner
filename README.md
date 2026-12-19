@@ -23,6 +23,25 @@ Install Python 3.12 with Tkinter and clone or download this repository. Run the 
 py -3.12 -m pip install Pillow
 py -3.12 app.py
 ```
+## Run from Source on Mac (VS Code)
+
+1. Download the project files from GitHub and open the folder in Visual Studio Code.
+2. Open the VS Code terminal by selecting Terminal > New Terminal.
+3. Make sure Python 3 is installed by entering:
+
+   `python3 --version`
+
+4. To enable the application's visual features, install Pillow by entering:
+
+   `python3 -m pip install Pillow`
+
+5. Run the application by entering:
+
+   `python3 app.py`
+
+The Holiday Gift Planner should now open and be ready to use.
+
+**Note:** Pillow is optional. The application works without it, but Pillow is needed for the logo, opening animation, and rounded buttons. Make sure the image files are also included in the assets folder.
 
 Pillow loads the header logo and opening animation and draws the rounded buttons. The project uses `assets/HGP_LOGO.jpeg` and `assets/HGP_LOGO_GIF.gif` for the logo and animation.
 
